@@ -62,6 +62,7 @@ class JobPosting(Base):
     )
     notion_page_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     sector: Mapped[Optional[str]] = mapped_column(String(32), nullable=True, index=True)
+    application_channel: Mapped[Optional[str]] = mapped_column(String(32), nullable=True, index=True)
     notion_status: Mapped[Optional[str]] = mapped_column(String(32), nullable=True, index=True)
     date_applied: Mapped[Optional[datetime]] = mapped_column(DATETIME, nullable=True)
     date_outcome: Mapped[Optional[datetime]] = mapped_column(DATETIME, nullable=True)

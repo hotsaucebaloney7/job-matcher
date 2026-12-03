@@ -16,6 +16,7 @@ from src.analytics.forecaster import (
 from src.db.models import ApplicationEvent, JobPosting
 from src.db.session import get_engine, get_session_factory, init_db, upsert_job_postings
 from src.exporters.notion_sync import sync_notion_board_transitions, undo_last_notion_transition
+from src.exporters.resume_tailor import build_outreach_draft
 from src.ingest.ats_poller import fetch_oracle_hcm_board, fetch_smartrecruiters_board, parse_xml_job_feed
 from src.ingest.external_apis import poll_jooble
 from src.scoring.filters import (
@@ -384,3 +385,99 @@ class TestLawEnforcementExpansion:
         assert "[Department: Police Department]" in matched[0]["description_text"]
         assert matched[0]["date_posted"] is not None
         assert classify_sector(matched[0]["company"], matched[0]["title"], matched[0]["description_text"], "xml_feed") == "Law Enforcement"
+
+
+class TestVeteranOutreachAndChannelROI:
+    """Verify Application Channel tracking, Cold vs. Veteran-Backed forecast ROI, and auto-drafted outreach messages."""
+
+    def test_channel_roi_in_forecaster_markdown(self, tmp_path: Path) -> None:
+        engine = get_engine("sqlite+pysqlite:///:memory:")
+        init_db(engine)
+        SessionLocal = get_session_factory(engine)
+
+        with SessionLocal() as session:
+            upsert_job_postings(
+                session,
+                [
+                    {
+                        "job_hash": compute_job_hash("Guidehouse", "Data Scientist", "Local"),
+                        "source": "workday",
+                        "external_id": "R101",
+                        "company": "Guidehouse",
+                        "title": "Data Scientist",
+                        "location_raw": "McLean, VA",
+                        "workplace_type": "Local",
+                        "url": "https://guidehouse.example/R101",
+                        "description_text": "Python SQL ML",
+                    },
+                    {
+                        "job_hash": compute_job_hash("DOJ", "Data Scientist", "Local"),
+                        "source": "usajobs",
+                        "external_id": "USA-1560",
+                        "company": "Department of Justice",
+                        "title": "Data Scientist",
+                        "location_raw": "Washington, DC",
+                        "workplace_type": "Local",
+                        "url": "https://www.usajobs.gov/job/1560",
+                        "description_text": "Python SQL ML",
+                    },
+                ],
+            )
+            rows = list(session.scalars(select(JobPosting)).all())
+            rows[0].notion_page_id = "pg-gh"
+            rows[0].notion_status = "Applied"
+            rows[0].application_channel = "Cold Apply"
+            rows[0].date_applied = datetime(2026, 12, 1)
+
+            rows[1].notion_page_id = "pg-doj"
+            rows[1].notion_status = "Interviewing"
+            rows[1].application_channel = "Federal VRA / 30% Vet"
+            rows[1].date_applied = datetime(2026, 12, 1)
+            session.commit()
+
+            res = run_offer_forecast(
+                session,
+                reference_date=date(2026, 12, 3),
+                override_weekly_pace=4.0,
+                n_sims=1000,
+                seed=11,
+            )
+            assert res.snapshot is not None
+            assert res.snapshot.channel_stats["Federal VRA / 30% Vet"]["interview"] == 1
+            assert res.snapshot.channel_stats["Cold Apply"]["applied"] == 1
+
+            md_path = write_forecast_markdown(res, output_path=tmp_path / "forecast.md")
+            md_text = md_path.read_text(encoding="utf-8")
+            assert "Application Channel ROI (Cold Apply vs. Veteran-Backed)" in md_text
+            assert "Federal VRA / 30% Vet" in md_text
+            assert "Cold Apply" in md_text
+
+    def test_build_outreach_draft_federal_and_prime_templates(self) -> None:
+        fed_draft = build_outreach_draft(
+            {
+                "company": "Department of Justice",
+                "title": "Data Scientist (1560)",
+                "req_id": "DOJ-2026-1560",
+                "location_raw": "Washington, DC",
+                "url": "https://www.usajobs.gov/job/999999",
+            }
+        )
+        assert "30% or More Disabled Veteran" in fed_draft
+        assert "VRA" in fed_draft
+        assert "DD-214 (Member-4)" in fed_draft
+        assert "SF-15" in fed_draft
+        assert "DOJ-2026-1560" in fed_draft
+
+        prime_draft = build_outreach_draft(
+            {
+                "company": "Booz Allen Hamilton",
+                "title": "Data Scientist",
+                "req_id": "R023456",
+                "location_raw": "McLean, VA",
+                "url": "https://bah.wd1.myworkdayjobs.com/job/R023456",
+            }
+        )
+        assert "Military Recruiter" in prime_draft
+        assert "VetSec" in prime_draft
+        assert "R023456" in prime_draft
+        assert "IRS-CI GS-9 Data Scientist" in prime_draft

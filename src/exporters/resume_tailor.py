@@ -811,6 +811,108 @@ def find_existing_tailored_resume(
     return best_match
 
 
+def build_outreach_draft(job: Dict[str, Any]) -> str:
+    """Generate ready-to-send veteran outreach drafts (Federal VRA/30% Vet VEPM email or Prime Military Recruiter DM)."""
+    company = (job.get("company") or "Target Organization").strip()
+    title = (job.get("title") or "Target Role").strip()
+    req_id = (job.get("req_id") or job.get("external_id") or "").strip()
+    url = (job.get("url") or "").strip()
+    location = (job.get("location_raw") or job.get("workplace_type") or "").strip()
+    req_ref = f" (Req/Announcement #{req_id})" if req_id else ""
+
+    is_federal = (
+        "usajobs.gov" in url.lower()
+        or any(
+            tok in company.lower()
+            for tok in (
+                "department of",
+                "bureau",
+                "internal revenue",
+                "customs and border",
+                "homeland security",
+                "federal",
+                "army",
+                "navy",
+                "air force",
+                "fincen",
+                "nuclear regulatory",
+                "u.s. ",
+            )
+        )
+    )
+
+    lines: List[str] = [
+        f"# Veteran Outreach Draft — {company} ({title})",
+        "",
+        f"- **Role:** `{title}`{req_ref}",
+        f"- **Organization:** `{company}`",
+        f"- **Location:** `{location}`",
+        f"- **Posting URL:** {url or 'N/A'}",
+        "",
+    ]
+
+    if is_federal:
+        lines.extend(
+            [
+                "## 1. Federal VEPM Email (30% or More Disabled Veteran + VRA Non-Competitive Authority)",
+                "",
+                "**Recommended Attachments:**",
+                "- Tailored Resume (`EngelhardtJoshuaResume.docx` / USAJOBS Resume)",
+                "- `DD-214 (Member-4)`",
+                "- `VA 30%+ Disability Rating Letter`",
+                "- `SF-15 (Application for 10-Point Veteran Preference)`",
+                "",
+                f"**Subject:** 30% Disabled Veteran / VRA Eligible Data Scientist — {title}{req_ref}",
+                "",
+                "```text",
+                f"Hello {company} Veteran Employment Program Team,",
+                "",
+                f"I am a U.S. Army veteran (prior Information Systems Specialist with DoD Top Secret / SIPR experience), "
+                f"former GS-9 Data Scientist at IRS Criminal Investigation (IRS-CI), and M.S. in Data Science & Engineering "
+                f"(B.S. in Cybersecurity) graduate. I recently applied to {title}{req_ref} and wanted to share my package "
+                f"directly under the 30% or More Disabled Veteran (non-competitive at any GS grade) and VRA (up to GS-11) "
+                f"hiring authorities.",
+                "",
+                "At IRS-CI, I engineered Python/SQL ETL pipelines across 21 federal field offices supporting financial crime "
+                "detection and 9,000+ entity profiles. I have attached my resume, DD-214 (Member-4), VA disability letter, "
+                "and SF-15, and would appreciate any guidance or forwarding to the hiring team if appropriate.",
+                "",
+                "Respectfully,",
+                "Joshua Engelhardt",
+                "```",
+                "",
+                "**Notion Tip:** Tag `Application Channel` = `Federal VRA / 30% Vet` and link the matching agency VEPM card in `Veteran Outreach`.",
+            ]
+        )
+    else:
+        li_query = f'"{company}" ("Military Recruiter" OR "Veteran Talent" OR "Veteran Recruiting")'
+        lines.extend(
+            [
+                "## 1. Same-Day LinkedIn DM — Military / Veteran Talent Recruiter",
+                "",
+                f"**LinkedIn People Search:** `{li_query}`",
+                "",
+                "```text",
+                f"Hi [Name] — Army veteran (prior TS/SIPR), former IRS-CI GS-9 Data Scientist, and M.S. in Data Science "
+                f"(B.S. in Cybersecurity). I just submitted my application for {title}{req_ref} at {company}. "
+                f"If you support veteran hiring for this group, I'd love 5 minutes or a quick pointer to the hiring team!",
+                "```",
+                "",
+                "## 2. VetSec Slack / ACP Mentor Warm Referral Note",
+                "",
+                "```text",
+                f"Hey team — I just applied to {title}{req_ref} at {company} ({location}). "
+                f"Background: Army IT vet (prior TS/SIPR), former IRS-CI GS-9 Data Scientist (Python/SQL/PyTorch/ETL), "
+                f"M.S. Data Science & B.S. Cybersecurity. Does anyone here have a contact on that team or willing to drop an internal referral?",
+                "```",
+                "",
+                "**Notion Tip:** Tag `Application Channel` = `Military Recruiter` or `Veteran Referral` and link the contact in `Veteran Outreach`.",
+            ]
+        )
+
+    return "\n".join(lines) + "\n"
+
+
 def process_want_to_apply_queue(
     session: Session,
     resume_path: Optional[Path] = None,
@@ -844,6 +946,7 @@ def process_want_to_apply_queue(
             "skipped_existing": [],
             "prompt_path": None,
             "tailored_files": [],
+            "outreach_files": [],
             "notion_pages_updated": 0,
             "resume_path": resolved_resume_path,
         }
@@ -897,6 +1000,7 @@ def process_want_to_apply_queue(
         batch_prompt_path = None
 
     tailored_files: List[Path] = []
+    outreach_files: List[Path] = []
     notion_updated = 0
 
     for job in pending_jobs:
@@ -917,6 +1021,12 @@ def process_want_to_apply_queue(
         job_prompt_file = output_dir / f"{today_str}_{slug}_Argon_Prompt.txt"
         job_prompt_file.write_text(single_prompt, encoding="utf-8")
         tailored_files.append(job_prompt_file)
+
+        # Write ready-to-send veteran outreach draft inside the job's folder
+        pos_dir.mkdir(parents=True, exist_ok=True)
+        outreach_file = pos_dir / "outreach_draft.md"
+        outreach_file.write_text(build_outreach_draft(job), encoding="utf-8")
+        outreach_files.append(outreach_file)
 
         ai_output = tailor_with_gemini_api(
             prompt=single_prompt,
@@ -954,6 +1064,7 @@ def process_want_to_apply_queue(
         "skipped_existing": skipped_existing,
         "prompt_path": batch_prompt_path,
         "tailored_files": tailored_files,
+        "outreach_files": outreach_files,
         "notion_pages_updated": notion_updated,
         "resume_path": resolved_resume_path,
     }

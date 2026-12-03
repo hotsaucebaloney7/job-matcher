@@ -64,6 +64,7 @@ class FunnelSnapshot:
     in_flight_apps: List[InFlightApp]
     tier_resolved: Dict[str, Dict[str, int]]
     sector_stats: Dict[str, Dict[str, int]]
+    channel_stats: Dict[str, Dict[str, int]]
     exp_stats: Dict[str, Dict[str, int]]
     source_stats: Dict[str, Dict[str, int]]
     weekly_pace_14d: float
@@ -116,6 +117,7 @@ def build_funnel_snapshot(
         "Tier 3": {"success": 0, "fail": 0, "in_flight": 0},
     }
     sector_stats: Dict[str, Dict[str, int]] = defaultdict(lambda: {"applied": 0, "interview": 0, "declined": 0, "offer": 0})
+    channel_stats: Dict[str, Dict[str, int]] = defaultdict(lambda: {"applied": 0, "interview": 0, "declined": 0, "offer": 0})
     exp_stats: Dict[str, Dict[str, int]] = defaultdict(lambda: {"applied": 0, "interview": 0, "declined": 0})
     source_stats: Dict[str, Dict[str, int]] = defaultdict(lambda: {"applied": 0, "interview": 0, "declined": 0})
 
@@ -135,6 +137,7 @@ def build_funnel_snapshot(
         exp_bucket = "Stretch (4-5 / GS-11)" if ("stretch" in exp_tier.lower() or "4+" in exp_tier or "5+" in exp_tier) else "Primary (1-3 / GS-9)"
         prio = classify_priority_tier(r.source, r.company, r.title, r.match_score, r.date_posted, experience_tier=exp_tier)
         sec = r.sector or classify_sector(r.company, r.title, r.description_text, r.source)
+        chan = (r.application_channel or "Cold Apply").strip() or "Cold Apply"
         src_bucket = (
             "USAJOBS"
             if r.source == "usajobs"
@@ -157,6 +160,7 @@ def build_funnel_snapshot(
         days_since_applied = max(0, (ref_day - app_day).days)
 
         sector_stats[sec]["applied"] += 1
+        channel_stats[chan]["applied"] += 1
         exp_stats[exp_bucket]["applied"] += 1
         source_stats[src_bucket]["applied"] += 1
 
@@ -166,12 +170,15 @@ def build_funnel_snapshot(
             tier_resolved[prio]["success"] += 1
             sector_stats[sec]["offer"] += 1
             sector_stats[sec]["interview"] += 1
+            channel_stats[chan]["offer"] += 1
+            channel_stats[chan]["interview"] += 1
             exp_stats[exp_bucket]["interview"] += 1
             source_stats[src_bucket]["interview"] += 1
         elif st == "Interviewing":
             total_interviews += 1
             tier_resolved[prio]["success"] += 1
             sector_stats[sec]["interview"] += 1
+            channel_stats[chan]["interview"] += 1
             exp_stats[exp_bucket]["interview"] += 1
             source_stats[src_bucket]["interview"] += 1
             in_flight_apps.append(
@@ -187,12 +194,14 @@ def build_funnel_snapshot(
             )
         elif st == "Declined / Rejected":
             sector_stats[sec]["declined"] += 1
+            channel_stats[chan]["declined"] += 1
             exp_stats[exp_bucket]["declined"] += 1
             source_stats[src_bucket]["declined"] += 1
             if ever_interviewed:
                 total_interviews += 1
                 tier_resolved[prio]["success"] += 1
                 sector_stats[sec]["interview"] += 1
+                channel_stats[chan]["interview"] += 1
             else:
                 tier_resolved[prio]["fail"] += 1
                 if r.date_outcome and app_dt:
@@ -229,6 +238,7 @@ def build_funnel_snapshot(
         in_flight_apps=in_flight_apps,
         tier_resolved=tier_resolved,
         sector_stats=dict(sector_stats),
+        channel_stats=dict(channel_stats),
         exp_stats=dict(exp_stats),
         source_stats=dict(source_stats),
         weekly_pace_14d=pace_14d,
@@ -480,6 +490,21 @@ def write_forecast_markdown(
         for sec, stats in sorted(snap.sector_stats.items(), key=lambda kv: -kv[1]["applied"]):
             lines.append(
                 f"| {sec} | {stats['applied']} | {stats['interview']} | {stats['declined']} | {stats['offer']} |"
+            )
+
+        lines.extend(
+            [
+                "",
+                "## Application Channel ROI (Cold Apply vs. Veteran-Backed)",
+                "",
+                "| Application Channel | Applied | Interviewing / Reached | Declined | Offers | Interview Rate |",
+                "| :------------------ | ------: | ---------------------: | -------: | -----: | -------------: |",
+            ]
+        )
+        for chan, stats in sorted(snap.channel_stats.items(), key=lambda kv: -kv[1]["applied"]):
+            rate = (stats["interview"] / stats["applied"] * 100.0) if stats["applied"] > 0 else 0.0
+            lines.append(
+                f"| {chan} | {stats['applied']} | {stats['interview']} | {stats['declined']} | {stats['offer']} | {rate:.1f}% |"
             )
 
         lines.extend(

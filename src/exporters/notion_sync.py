@@ -130,6 +130,17 @@ def _ensure_database_schema(
                     ]
                 }
             },
+            "Application Channel": {
+                "select": {
+                    "options": [
+                        {"name": "Cold Apply", "color": "gray"},
+                        {"name": "Veteran Referral", "color": "green"},
+                        {"name": "Military Recruiter", "color": "blue"},
+                        {"name": "Federal VRA / 30% Vet", "color": "purple"},
+                        {"name": "Hiring Fair", "color": "yellow"},
+                    ]
+                }
+            },
             "Workplace": {
                 "select": {
                     "options": [
@@ -634,6 +645,11 @@ def sync_notion_board_transitions(
                 priority_tier = (prio_sel.get("name") or "").strip() or None
                 sec_sel = (props.get("Sector") or {}).get("select") or {}
                 sector_val = (sec_sel.get("name") or "").strip() or None
+                chan_sel = (props.get("Application Channel") or {}).get("select") or {}
+                channel_val = (chan_sel.get("name") or "").strip() or None
+                vet_rel = (props.get("Veteran Outreach") or {}).get("relation") or []
+                if not channel_val and isinstance(vet_rel, list) and len(vet_rel) > 0:
+                    channel_val = "Veteran Referral"
                 url_prop = str((props.get("URL") or {}).get("url") or "").strip()
                 raw_title = _extract_plain_text(props.get(title_prop) or props.get("Name") or {})
                 company_prop = _extract_plain_text(props.get("Company") or {})
@@ -724,6 +740,8 @@ def sync_notion_board_transitions(
 
                 if row is not None:
                     row.notion_status = current_status
+                    if channel_val:
+                        row.application_channel = channel_val
                     if date_applied_str and row.date_applied is None:
                         row.date_applied = _parse_notion_iso(date_applied_str)
                     elif current_status == "Applied" and row.date_applied is None:

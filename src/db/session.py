@@ -78,6 +78,7 @@ def _ensure_schema_migrations(target_engine: Engine) -> None:
     existing_cols = {c["name"] for c in insp.get_columns("job_postings")}
     migrations = [
         ("sector", "VARCHAR(32) NULL"),
+        ("application_channel", "VARCHAR(32) NULL"),
         ("notion_status", "VARCHAR(32) NULL"),
         ("date_applied", "DATETIME NULL"),
         ("date_outcome", "DATETIME NULL"),
