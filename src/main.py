@@ -59,12 +59,12 @@ def run_pipeline(
     out = console or Console()
     out.rule("[bold cyan]Job Matcher Pipeline[/bold cyan]")
 
-    # Stage 1: Ingestion (Direct ATS Poller + Remotive + The Muse + Adzuna + JSearch)
+    # Stage 1: Ingestion (Direct ATS Poller + Remotive + Adzuna + JSearch + USAJOBS + Jooble)
     merged_postings: Dict[str, dict] = {}
     failed_companies: set[str] = set()
     healthy_sources: set[str] = set()
     if not skip_ingest:
-        out.print("[bold cyan]Stage 1:[/bold cyan] Polling Greenhouse, Lever, Ashby, Remotive, The Muse, Adzuna & JSearch...")
+        out.print("[bold cyan]Stage 1:[/bold cyan] Polling Greenhouse, Lever, Ashby, Workday, SmartRecruiters, NEOGOV RSS, Remotive, Adzuna, JSearch & USAJOBS...")
         ats_jobs, ats_stats = poll_all_ats(config_path=companies_config, console=out)
         for job in ats_jobs:
             merged_postings.setdefault(job["job_hash"], job)
@@ -73,9 +73,8 @@ def run_pipeline(
         for job in remotive_jobs:
             merged_postings.setdefault(job["job_hash"], job)
 
-        muse_jobs, muse_stats = poll_the_muse(console=out)
-        for job in muse_jobs:
-            merged_postings.setdefault(job["job_hash"], job)
+        # The Muse public /api/public/jobs endpoint is deprecated (404); retired from daily pipeline.
+        muse_stats: List[dict] = []
 
         adzuna_jobs, adzuna_stats = poll_adzuna(console=out)
         for job in adzuna_jobs:

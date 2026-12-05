@@ -25,7 +25,7 @@ from src.scoring.filters import (
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "companies.yaml"
 REQUEST_TIMEOUT_SECONDS = 15
 USER_AGENT = "JobMatcher/1.0 (+local-personal-job-search)"
-WORKDAY_SEARCH_TERMS = ("Data Scientist", "Data Engineer", "Machine Learning", "AI Engineer", "Intelligence Analyst")
+WORKDAY_SEARCH_TERMS = ("Data Scientist", "Data Engineer", "Machine Learning")
 
 
 def load_companies_config(config_path: Path = DEFAULT_CONFIG_PATH) -> Dict[str, List[Dict[str, str]]]:
@@ -265,6 +265,41 @@ def fetch_ashby_board(slug: str, company_name: str, session: requests.Session) -
     return matched, len(raw_jobs)
 
 
+def _workday_request_with_backoff(
+    session: requests.Session,
+    method: str,
+    url: str,
+    *,
+    headers: Dict[str, str],
+    json_payload: Optional[Dict[str, Any]] = None,
+    max_retries: int = 2,
+    base_delay: float = 10.0,
+) -> requests.Response:
+    """Execute a Workday CXS request with polite exponential backoff on HTTP 429 Too Many Requests."""
+    resp: Optional[requests.Response] = None
+    for attempt in range(max_retries + 1):
+        if method == "POST":
+            resp = session.post(url, headers=headers, json=json_payload, timeout=REQUEST_TIMEOUT_SECONDS)
+        else:
+            resp = session.get(url, headers=headers, timeout=REQUEST_TIMEOUT_SECONDS)
+
+        status_code = getattr(resp, "status_code", 200)
+        if status_code != 429 or attempt >= max_retries:
+            return resp
+
+        retry_after_raw = (getattr(resp, "headers", None) or {}).get("Retry-After")
+        delay = base_delay * (2 ** attempt)
+        if retry_after_raw:
+            try:
+                delay = max(2.0, min(float(retry_after_raw), 45.0))
+            except (ValueError, TypeError):
+                pass
+        time.sleep(delay)
+
+    assert resp is not None
+    return resp
+
+
 def fetch_workday_cxs_board(
     tenant: str,
     wd_instance: str,
@@ -273,6 +308,7 @@ def fetch_workday_cxs_board(
     session: requests.Session,
     search_terms: Sequence[str] = WORKDAY_SEARCH_TERMS,
     page_delay_seconds: float = 0.0,
+    detail_delay_seconds: float = 0.0,
 ) -> Tuple[List[Dict[str, Any]], int]:
     """Poll an unauthenticated public Workday CXS JSON endpoint (`/wday/cxs/{tenant}/{site}/jobs`).
 
@@ -290,23 +326,42 @@ def fetch_workday_cxs_board(
 
     seen_paths: Dict[str, Dict[str, Any]] = {}
     total_raw_seen = 0
+    successful_terms = 0
+    last_exc: Optional[Exception] = None
 
     for idx, term in enumerate(search_terms):
         if idx > 0 and page_delay_seconds > 0:
             time.sleep(page_delay_seconds)
         payload = {"limit": 20, "offset": 0, "searchText": term}
-        resp = session.post(jobs_url, headers=headers, json=payload, timeout=REQUEST_TIMEOUT_SECONDS)
-        resp.raise_for_status()
-        data = resp.json() or {}
-        postings = data.get("jobPostings", []) or []
-        total_raw_seen += len(postings)
-        for item in postings:
-            ext_path = (item.get("externalPath") or "").strip()
-            if ext_path and ext_path not in seen_paths:
-                seen_paths[ext_path] = item
+        try:
+            resp = _workday_request_with_backoff(
+                session,
+                "POST",
+                jobs_url,
+                headers=headers,
+                json_payload=payload,
+                max_retries=2 if page_delay_seconds > 0 else 0,
+            )
+            resp.raise_for_status()
+            data = resp.json() or {}
+            postings = data.get("jobPostings", []) or []
+            total_raw_seen += len(postings)
+            successful_terms += 1
+            for item in postings:
+                ext_path = (item.get("externalPath") or "").strip()
+                if ext_path and ext_path not in seen_paths:
+                    seen_paths[ext_path] = item
+        except Exception as exc:
+            last_exc = exc
+            # If we already hit a hard 429 after retries, stop hammering this tenant
+            if "429" in str(exc):
+                break
+
+    if successful_terms == 0 and last_exc is not None:
+        raise last_exc
 
     matched: List[Dict[str, Any]] = []
-    for ext_path, item in seen_paths.items():
+    for det_idx, (ext_path, item) in enumerate(seen_paths.items()):
         title = (item.get("title") or "").strip()
         if is_excluded_title(title) or not is_target_title(title):
             continue
@@ -328,7 +383,15 @@ def fetch_workday_cxs_board(
             external_id = str(bullet_fields[0])[:128]
 
         try:
-            det_resp = session.get(f"{base_cxs}{ext_path}", headers=headers, timeout=REQUEST_TIMEOUT_SECONDS)
+            if det_idx > 0 and detail_delay_seconds > 0:
+                time.sleep(detail_delay_seconds)
+            det_resp = _workday_request_with_backoff(
+                session,
+                "GET",
+                f"{base_cxs}{ext_path}",
+                headers=headers,
+                max_retries=2 if detail_delay_seconds > 0 else 0,
+            )
             if getattr(det_resp, "status_code", 0) == 200:
                 info = (det_resp.json() or {}).get("jobPostingInfo") or {}
                 description_text = strip_html(info.get("jobDescription") or "")
@@ -697,7 +760,9 @@ def poll_all_ats(
                 if console:
                     console.print(f"[yellow]Warning:[/yellow] Failed polling Ashby ({name}): {exc}")
 
-        for entry in cfg.get("workday", []):
+        for wd_idx, entry in enumerate(cfg.get("workday", [])):
+            if wd_idx > 0:
+                time.sleep(3.0)
             name = entry.get("name", entry.get("tenant", "Workday"))
             tenant = entry["tenant"]
             wd_instance = entry.get("wd_instance", "wd5")
@@ -709,6 +774,8 @@ def poll_all_ats(
                     site=site,
                     company_name=name,
                     session=session,
+                    page_delay_seconds=1.2,
+                    detail_delay_seconds=0.6,
                 )
                 for job in matched:
                     deduped.setdefault(job["job_hash"], job)
@@ -721,6 +788,8 @@ def poll_all_ats(
                 )
                 if console:
                     console.print(f"[yellow]Warning:[/yellow] Failed polling Workday ({name}): {exc}")
+                if "429" in str(exc):
+                    time.sleep(15.0)
 
         for entry in cfg.get("smartrecruiters", []):
             slug = entry["slug"]
