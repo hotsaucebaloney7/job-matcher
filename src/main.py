@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
 from rich.console import Console
-from sqlalchemy import Engine, select, update
+from sqlalchemy import Engine, func, select, update
 
 from src.analytics.forecaster import format_banner_summary, run_offer_forecast, write_forecast_markdown
 from src.db.models import JobPosting
@@ -59,13 +59,28 @@ def run_pipeline(
     out = console or Console()
     out.rule("[bold cyan]Job Matcher Pipeline[/bold cyan]")
 
+    # Pre-initialize DB so Stage 1 can skip redundant Workday detail GETs for URLs already stored
+    db_engine = init_db(engine)
+    SessionLocal = get_session_factory(db_engine)
+    known_workday_urls: Dict[str, str] = {}
+    if not skip_ingest:
+        with SessionLocal() as pre_session:
+            wd_rows = pre_session.execute(
+                select(JobPosting.url, JobPosting.job_hash).where(JobPosting.source == "workday")
+            ).all()
+            known_workday_urls = {str(u): str(h) for u, h in wd_rows if u and h}
+
     # Stage 1: Ingestion (Direct ATS Poller + Remotive + Adzuna + JSearch + USAJOBS + Jooble)
     merged_postings: Dict[str, dict] = {}
     failed_companies: set[str] = set()
     healthy_sources: set[str] = set()
     if not skip_ingest:
         out.print("[bold cyan]Stage 1:[/bold cyan] Polling Greenhouse, Lever, Ashby, Workday, SmartRecruiters, NEOGOV RSS, Remotive, Adzuna, JSearch & USAJOBS...")
-        ats_jobs, ats_stats = poll_all_ats(config_path=companies_config, console=out)
+        ats_jobs, ats_stats = poll_all_ats(
+            config_path=companies_config,
+            console=out,
+            known_workday_urls=known_workday_urls,
+        )
         for job in ats_jobs:
             merged_postings.setdefault(job["job_hash"], job)
 
@@ -110,14 +125,24 @@ def run_pipeline(
 
     # Stage 2: Normalization & MySQL 8.0 Storage
     out.print("[bold cyan]Stage 2:[/bold cyan] Syncing with MySQL 8.0 database...")
-    db_engine = init_db(engine)
-    SessionLocal = get_session_factory(db_engine)
 
     with SessionLocal() as session:
         expired_rows: List[JobPosting] = []
         if merged_postings:
-            upserted = upsert_job_postings(session, list(merged_postings.values()))
-            out.print(f"  • Upserted [bold green]{upserted}[/bold green] postings into `job_postings`.")
+            to_upsert = [p for p in merged_postings.values() if not p.get("known_cached")]
+            cached_hashes = [p["job_hash"] for p in merged_postings.values() if p.get("known_cached")]
+            upserted = upsert_job_postings(session, to_upsert) if to_upsert else 0
+            if cached_hashes:
+                session.execute(
+                    update(JobPosting)
+                    .where(JobPosting.job_hash.in_(cached_hashes))
+                    .values(date_last_seen=func.now())
+                )
+                session.commit()
+            out.print(
+                f"  • Upserted [bold green]{upserted}[/bold green] postings into `job_postings` "
+                f"([dim]{len(cached_hashes)} known Workday URLs refreshed without detail GETs[/dim])."
+            )
             expired_rows = expire_stale_postings(
                 session,
                 active_hashes=set(merged_postings.keys()),

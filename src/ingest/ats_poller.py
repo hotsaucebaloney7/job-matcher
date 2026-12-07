@@ -309,6 +309,7 @@ def fetch_workday_cxs_board(
     search_terms: Sequence[str] = WORKDAY_SEARCH_TERMS,
     page_delay_seconds: float = 0.0,
     detail_delay_seconds: float = 0.0,
+    known_url_hashes: Optional[Dict[str, str]] = None,
 ) -> Tuple[List[Dict[str, Any]], int]:
     """Poll an unauthenticated public Workday CXS JSON endpoint (`/wday/cxs/{tenant}/{site}/jobs`).
 
@@ -361,9 +362,24 @@ def fetch_workday_cxs_board(
         raise last_exc
 
     matched: List[Dict[str, Any]] = []
-    for det_idx, (ext_path, item) in enumerate(seen_paths.items()):
+    detail_fetches = 0
+    for ext_path, item in seen_paths.items():
         title = (item.get("title") or "").strip()
         if is_excluded_title(title) or not is_target_title(title):
+            continue
+
+        public_url = f"{public_base}{ext_path}"
+        if known_url_hashes and public_url in known_url_hashes:
+            matched.append(
+                {
+                    "job_hash": known_url_hashes[public_url],
+                    "source": "workday",
+                    "company": company_name,
+                    "title": title,
+                    "url": public_url,
+                    "known_cached": True,
+                }
+            )
             continue
 
         loc_hint = (item.get("locationsText") or "").strip()
@@ -383,8 +399,9 @@ def fetch_workday_cxs_board(
             external_id = str(bullet_fields[0])[:128]
 
         try:
-            if det_idx > 0 and detail_delay_seconds > 0:
+            if detail_fetches > 0 and detail_delay_seconds > 0:
                 time.sleep(detail_delay_seconds)
+            detail_fetches += 1
             det_resp = _workday_request_with_backoff(
                 session,
                 "GET",
@@ -696,6 +713,7 @@ def fetch_oracle_hcm_board(
 def poll_all_ats(
     config_path: Path = DEFAULT_CONFIG_PATH,
     console: Optional[Console] = None,
+    known_workday_urls: Optional[Dict[str, str]] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Poll all configured Greenhouse and Lever boards and deduplicate by job_hash.
 
@@ -776,6 +794,7 @@ def poll_all_ats(
                     session=session,
                     page_delay_seconds=1.2,
                     detail_delay_seconds=0.6,
+                    known_url_hashes=known_workday_urls,
                 )
                 for job in matched:
                     deduped.setdefault(job["job_hash"], job)

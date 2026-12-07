@@ -17,7 +17,12 @@ from src.db.models import ApplicationEvent, JobPosting
 from src.db.session import get_engine, get_session_factory, init_db, upsert_job_postings
 from src.exporters.notion_sync import sync_notion_board_transitions, undo_last_notion_transition
 from src.exporters.resume_tailor import build_outreach_draft
-from src.ingest.ats_poller import fetch_oracle_hcm_board, fetch_smartrecruiters_board, parse_xml_job_feed
+from src.ingest.ats_poller import (
+    fetch_oracle_hcm_board,
+    fetch_smartrecruiters_board,
+    fetch_workday_cxs_board,
+    parse_xml_job_feed,
+)
 from src.ingest.external_apis import poll_jooble
 from src.scoring.filters import (
     classify_location,
@@ -481,3 +486,52 @@ class TestVeteranOutreachAndChannelROI:
         assert "VetSec" in prime_draft
         assert "R023456" in prime_draft
         assert "IRS-CI GS-9 Data Scientist" in prime_draft
+
+    def test_workday_known_url_skips_detail_http_get(self) -> None:
+        mock_sess = MagicMock()
+        post_resp = MagicMock(status_code=200)
+        post_resp.json.return_value = {
+            "jobPostings": [
+                {
+                    "title": "Data Scientist",
+                    "externalPath": "/job/McLean-VA/Data-Scientist_R1",
+                    "locationsText": "McLean, VA",
+                },
+                {
+                    "title": "Machine Learning Engineer",
+                    "externalPath": "/job/McLean-VA/ML-Engineer_R2",
+                    "locationsText": "McLean, VA",
+                },
+            ]
+        }
+        mock_sess.post.return_value = post_resp
+
+        det_resp = MagicMock(status_code=200)
+        det_resp.json.return_value = {
+            "jobPostingInfo": {
+                "jobDescription": "<p>Python and PyTorch ML engineering.</p>",
+                "location": "McLean, VA",
+                "jobReqId": "R2",
+                "startDate": "2026-12-06",
+            }
+        }
+        mock_sess.get.return_value = det_resp
+
+        known_url = "https://bah.wd1.myworkdayjobs.com/en-US/BAH_Jobs/job/McLean-VA/Data-Scientist_R1"
+        matched, raw = fetch_workday_cxs_board(
+            tenant="bah",
+            wd_instance="wd1",
+            site="BAH_Jobs",
+            company_name="Booz Allen Hamilton",
+            session=mock_sess,
+            search_terms=("Data Scientist",),
+            known_url_hashes={known_url: "cached_hash_r1"},
+        )
+        assert raw == 2
+        assert len(matched) == 2
+        # Only the brand-new R2 posting should trigger a detail HTTP GET; R1 is served from cache
+        assert mock_sess.get.call_count == 1
+        assert "ML-Engineer_R2" in mock_sess.get.call_args[0][0]
+        cached_item = next(m for m in matched if m["url"] == known_url)
+        assert cached_item["known_cached"] is True
+        assert cached_item["job_hash"] == "cached_hash_r1"
