@@ -320,6 +320,14 @@ def poll_jsearch_rapidapi(
             },
         },
         {
+            "label": "Defense & LE Primes (Booz Allen / Leidos / CACI / GDIT / Guidehouse / Northrop)",
+            "params": {
+                "query": "Data Scientist Data Engineer AI ML at Booz Allen Leidos CACI GDIT Guidehouse Northrop Grumman in Washington DC Virginia Maryland NC Remote",
+                "num_pages": "1",
+                "date_posted": "week",
+            },
+        },
+        {
             "label": "US Remote (Data Scientist / AI / Data Engineer)",
             "params": {
                 "query": "Remote Data Scientist AI Engineer Data Engineer in USA",

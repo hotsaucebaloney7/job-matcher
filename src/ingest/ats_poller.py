@@ -714,6 +714,7 @@ def poll_all_ats(
     config_path: Path = DEFAULT_CONFIG_PATH,
     console: Optional[Console] = None,
     known_workday_urls: Optional[Dict[str, str]] = None,
+    enable_workday: bool = False,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Poll all configured Greenhouse and Lever boards and deduplicate by job_hash.
 
@@ -778,37 +779,46 @@ def poll_all_ats(
                 if console:
                     console.print(f"[yellow]Warning:[/yellow] Failed polling Ashby ({name}): {exc}")
 
-        for wd_idx, entry in enumerate(cfg.get("workday", [])):
-            if wd_idx > 0:
-                time.sleep(3.0)
-            name = entry.get("name", entry.get("tenant", "Workday"))
-            tenant = entry["tenant"]
-            wd_instance = entry.get("wd_instance", "wd5")
-            site = entry["site"]
-            try:
-                matched, raw_count = fetch_workday_cxs_board(
-                    tenant=tenant,
-                    wd_instance=wd_instance,
-                    site=site,
-                    company_name=name,
-                    session=session,
-                    page_delay_seconds=1.2,
-                    detail_delay_seconds=0.6,
-                    known_url_hashes=known_workday_urls,
-                )
-                for job in matched:
-                    deduped.setdefault(job["job_hash"], job)
-                stats.append(
-                    {"ats": "Workday", "company": name, "raw": raw_count, "matched": len(matched), "status": "OK"}
-                )
-            except Exception as exc:
-                stats.append(
-                    {"ats": "Workday", "company": name, "raw": 0, "matched": 0, "status": f"ERROR: {exc}"}
-                )
-                if console:
-                    console.print(f"[yellow]Warning:[/yellow] Failed polling Workday ({name}): {exc}")
-                if "429" in str(exc):
-                    time.sleep(15.0)
+        # Workday CXS endpoints (*.myworkdayjobs.com) currently return HTTP 429 with Cloudflare
+        # `Cf-Mitigated: challenge` to automated HTTP clients; disabled by default so runs stay clean
+        # while JSearch/Adzuna/Jooble cover those employers compliantly.
+        if enable_workday:
+            for wd_idx, entry in enumerate(cfg.get("workday", [])):
+                if wd_idx > 0:
+                    time.sleep(3.0)
+                name = entry.get("name", entry.get("tenant", "Workday"))
+                tenant = entry["tenant"]
+                wd_instance = entry.get("wd_instance", "wd5")
+                site = entry["site"]
+                try:
+                    matched, raw_count = fetch_workday_cxs_board(
+                        tenant=tenant,
+                        wd_instance=wd_instance,
+                        site=site,
+                        company_name=name,
+                        session=session,
+                        page_delay_seconds=1.2,
+                        detail_delay_seconds=0.6,
+                        known_url_hashes=known_workday_urls,
+                    )
+                    for job in matched:
+                        deduped.setdefault(job["job_hash"], job)
+                    stats.append(
+                        {"ats": "Workday", "company": name, "raw": raw_count, "matched": len(matched), "status": "OK"}
+                    )
+                except Exception as exc:
+                    stats.append(
+                        {"ats": "Workday", "company": name, "raw": 0, "matched": 0, "status": f"ERROR: {exc}"}
+                    )
+                    if console:
+                        console.print(f"[yellow]Warning:[/yellow] Failed polling Workday ({name}): {exc}")
+                    if "429" in str(exc):
+                        time.sleep(15.0)
+        elif cfg.get("workday") and console:
+            console.print(
+                "[dim]Workday CXS: Paused (Cloudflare anti-bot challenge active); "
+                "Workday primes covered via JSearch & Adzuna.[/dim]"
+            )
 
         for entry in cfg.get("smartrecruiters", []):
             slug = entry["slug"]
